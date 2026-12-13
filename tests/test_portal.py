@@ -247,6 +247,71 @@ class HistoryTests(Base):
         self.assertIsNone(messages.parse_record(evil))
 
 
+ANNOUNCEMENT_XML = """<?xml version="1.0"?>
+<msg><appmsg appid="" sdkver="0"><type>87</type>
+<url>https://support.weixin.qq.com/cgi-bin/mmsupport-bin/readtemplate?t=page/common_page__upgrade&amp;text=text008</url>
+<announcement><![CDATA[<group_notice_item type="18"><edittime>1790199990</edittime>
+<source sourcetype="6"><fromusr>sample</fromusr><tousr>sample@chatroom</tousr></source>
+<datalist count="3"><dataitem datatype="8" htmlid="WeNoteHtmlFile"><datafmt>.htm</datafmt></dataitem>
+<dataitem datatype="1"><datadesc>周一 10:30 上线启动会 https://tenant.feishu.cn/docx/AbC123</datadesc></dataitem>
+<dataitem datatype="2"><datafmt>jpg</datafmt></dataitem></datalist>
+<announcement_id>notice-1</announcement_id></group_notice_item>]]></announcement>
+<textannouncement><![CDATA[周一 10:30 上线启动会 https://tenant.feishu.cn/docx/AbC123]]></textannouncement>
+<announcement_id><![CDATA[notice-1]]></announcement_id></appmsg></msg>"""
+
+
+def announcement_row(xml=ANNOUNCEMENT_XML, **updates):
+    content = {"AppGeneric": {"sub_type": 87, "title": None, "des": None,
+                              "url": "https://support.weixin.qq.com/cgi-bin/mmsupport-bin/readtemplate?t=page/common_page__upgrade",
+                              "raw_xml": xml}}
+    return row(msg_type=49, content=content, sender_display_name="发布人", **updates)
+
+
+class AnnouncementTests(Base):
+    def test_group_announcement_is_readable(self):
+        message = self.portal.normalize(announcement_row())
+        self.assertEqual(message["type"], "announcement")
+        self.assertTrue(message["text"].startswith("[群公告] 周一 10:30 上线启动会"))
+        notice = message["announcement"]
+        self.assertEqual(notice["publisher"], "发布人")
+        self.assertEqual(notice["publisher_id"], "sample")
+        self.assertEqual(notice["announcement_id"], "notice-1")
+        self.assertEqual(notice["images"], 1)
+        self.assertNotIn("files", notice)
+        self.assertTrue(notice["edited_at"] and notice["posted_at"])
+        self.assertEqual([l["url"] for l in message["links"]], ["https://tenant.feishu.cn/docx/AbC123"])
+
+    def test_announcement_falls_back_to_datalist_text(self):
+        xml = ANNOUNCEMENT_XML.replace("<textannouncement><![CDATA[周一 10:30 上线启动会 https://tenant.feishu.cn/docx/AbC123]]></textannouncement>", "")
+        notice = self.portal.normalize(announcement_row(xml))["announcement"]
+        self.assertIn("上线启动会", notice["text"])
+
+    def test_announcement_type_filter(self):
+        items = [announcement_row(), file_row()]
+        with patch.object(self.portal.wx, "query", return_value={"items": items}):
+            result = self.portal.history(CHAT, type_filter="announcement")
+        self.assertEqual([m["type"] for m in result["items"]], ["announcement"])
+
+    def test_unparseable_announcement_stays_labelled(self):
+        message = self.portal.normalize(announcement_row("<msg><broken"))
+        self.assertEqual((message["type"], message["text"]), ("announcement", "[群公告]"))
+        self.assertNotIn("links", message)
+
+    def test_sysmsg_template_is_rendered(self):
+        xml = ('<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template type="tmpl_type_profile">'
+               '<template><![CDATA["$username$"邀请"$names$"加入了群聊]]></template><link_list>'
+               '<link name="username"><memberlist><member><nickname><![CDATA[甲]]></nickname></member></memberlist></link>'
+               '<link name="names"><memberlist><member><nickname>乙</nickname></member><member><nickname>丙</nickname></member>'
+               '</memberlist><separator><![CDATA[、]]></separator></link></link_list></content_template></sysmsgtemplate></sysmsg>')
+        message = self.portal.normalize(row(msg_type=10000, content={"System": xml}))
+        self.assertEqual(message["text"], '"甲"邀请"乙、丙"加入了群聊')
+
+    def test_legacy_sysmsg_announcement_and_plain_system_text(self):
+        legacy = '<sysmsg type="mmchatroombarannouncememt"><mmchatroombarannouncememt><content><![CDATA[旧公告]]></content></mmchatroombarannouncememt></sysmsg>'
+        self.assertEqual(messages.system_text(legacy), "[群公告] 旧公告")
+        self.assertEqual(messages.system_text("你修改群名为“A”"), "你修改群名为“A”")
+
+
 class LinkTests(unittest.TestCase):
     def test_urls_stop_at_cjk_and_trailing_punctuation(self):
         text = "看这个https://tenant.feishu.cn/docx/AbCdEf123这个文档。另见 (https://x.example/p?q=1)."

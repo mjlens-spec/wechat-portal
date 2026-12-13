@@ -13,15 +13,17 @@ description: 读取本机微信的群聊与私聊消息，以及聊天里的图�
 wechat-portal status
 wechat-portal sessions --limit 100
 wechat-portal history --chat '会话名或 chat_id' --since 2026-09-24 --until 2026-09-26 --limit 200
-wechat-portal history --chat 'chat_id' --type file        # all|text|image|video|file|link|merged|quote
+wechat-portal history --chat 'chat_id' --type file        # all|text|image|video|file|link|merged|quote|announcement
 wechat-portal links --chat 'chat_id' --feishu-only
 ```
 
 - 默认时间范围是本地今天及前两天；用户给了范围就用用户的。
 - 先用 `sessions` 选会话，尽量用精确 `chat_id`（群聊以 `@chatroom` 结尾，私聊是 `wxid_…` 或微信号）。名称匹配多个时会返回 `CHAT_AMBIGUOUS`，找不到时返回 `CHAT_NOT_FOUND`。
 - `paging.has_more` 为真时用 `next_offset` 继续读。有限采样要说明范围，不能当作全量。合并多页时按 `evidence_id` 去重。
-- 每条消息的 `type`：`text`、`image`、`video`、`file`、`link`、`quote`（引用回复）、`merged`（合并转发）、`voice`、`system` 等。
+- 每条消息的 `type`：`text`、`image`、`video`、`file`、`link`、`quote`（引用回复）、`merged`（合并转发）、`announcement`（群公告）、`voice`、`system` 等
 - `merged` 消息的 `forwarded.items` 是展开后的原始记录（发送人、时间、类型、正文），最多嵌套两层；转发记录里的图片和文件只有占位，无法再取原件。
+- `announcement`（群公告，appmsg `type=87`）：`text` 以「[群公告]」开头，`announcement` 字段给出 `title`（正文首行）、`text`（正文）、`publisher` / `publisher_id`（发布人）、`edited_at`（编辑时间）、`posted_at`（发到群里的时间）、`announcement_id`，公告里有图片或附件时给出 `images` / `files` 数量。查会议、通知、放假安排时，先用 `--type announcement` 扫相关群。公告里的「下周一」「明天」按 `posted_at` 推算具体日期
+- `system` 消息里的 sysmsg XML（如邀请入群、撤回、旧版群公告）已解析成可读文本
 - 消息里出现的网址统一放在 `links`，飞书链接标出 `feishu_type`（`wiki`、`docx`、`sheets`、`base`、`meeting` 等）和 `readable`。
 
 ## 读取图片、视频、文件
