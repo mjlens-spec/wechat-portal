@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from . import VERSION
-from .common import Failure, HINTS, private_read
+from .common import Failure, HINTS, private_read, reader_lock
 from .jobs import cleanup_job, prepare
 from .portal import TYPE_FILTERS, Portal
 
@@ -142,7 +142,8 @@ def main(argv=None):
     os.umask(0o077)
     args = build_parser().parse_args(argv)
     try:
-        result = dispatch(args)
+        with reader_lock():
+            result = dispatch(args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except Failure as exc:

@@ -1,6 +1,9 @@
 """Shared primitives: failures, redaction, private file IO, subprocess calls."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
+import time
 import datetime as dt
 import html
 import json
@@ -15,7 +18,8 @@ MAX_TEXT = 16000
 
 HINTS = {
     "ACCESS_DENIED": "请允许宿主访问微信本地数据和读取器缓存；这不等于密钥失效。",
-    "DATABASE_READ_FAILED": "数据库读取失败；核对当前账号、文件权限和该数据库密钥。",
+    "DATABASE_READ_FAILED": "数据库读取失败；参考 detail 分类诊断，不代表密钥失效。",
+    "READER_BUSY": "另一个微信读取任务仍在运行；本次未访问数据库，请稍后再试。",
     "KEY_UNAVAILABLE": "当前读取路径缺少可用密钥；先保留现有配置并定位具体数据库。",
     "MEDIA_NOT_CACHED": "本机没有该消息的图片、视频或文件；在微信里点开并完成下载后重试。",
     "MEDIA_METADATA_MISSING": "消息中缺少媒体定位信息，无法安全关联本地文件。",
@@ -123,6 +127,29 @@ def private_dir(path):
     if not path.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise Failure("PRIVATE_DIRECTORY_REQUIRED")
     return path
+
+
+@contextmanager
+def reader_lock(directory=None, timeout=60):
+    """Serialize Portal processes sharing wx-cli's mutable cache; no permission changes."""
+    root = private_dir(directory or (Path.home() / "Library/Caches/wechat-portal"))
+    fd = os.open(root / "reader.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Failure("PRIVATE_FILE_REQUIRED")
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Failure("READER_BUSY") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)  # OS releases lock even after error; never unlink a shared lock inode.
 
 
 def output_stem(value):
@@ -245,9 +272,28 @@ def error_code(stderr):
     return "BACKEND_FAILED"
 
 
+def diagnostic_detail(stderr):
+    """Closed vocabulary only: never persist/return raw diagnostics, keys or paths."""
+    value = "\n".join(line.lower() for line in (stderr or "").splitlines()
+                      if not NOISE_LINE.match(line))
+    for needles, label in [
+        (("database is locked", "database is busy"), "database_busy"),
+        (("database disk image is malformed",), "database_malformed"),
+        (("file is not a database",), "not_a_database"),
+        (("no such table", "no such column"), "schema_unavailable"),
+        (("no space left", "disk full"), "disk_full"),
+        (("disk i/o error",), "disk_io_error"),
+        (("all ",), "all_databases_decrypt_failed"),
+    ]:
+        if any(n in value for n in needles):
+            if label != "all_databases_decrypt_failed" or "database files failed to decrypt" in value:
+                return label
+    return "unclassified_backend_failure"
+
+
 def invoke(argv, timeout=60):
     result = run(argv, timeout)
     if result.returncode:
         # Older wx-cli versions print key previews on failure. Never forward either stream.
-        raise Failure(error_code(result.stderr))
+        raise Failure(error_code(result.stderr), diagnostic_detail(result.stderr))
     return result.stdout

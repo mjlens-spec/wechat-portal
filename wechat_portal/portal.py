@@ -244,7 +244,7 @@ class Portal:
             result["messages"] = "ready"
         except Failure as exc:
             result["messages"] = "blocked"
-            result["message_error"] = {"code": exc.code, "hint": HINTS.get(exc.code)}
+            result["message_error"] = {"code": exc.code, "hint": HINTS.get(exc.code), "detail": exc.detail}
         self.wx.refresh_cache()
         result["media_index"] = "ready" if (self.wx.cache_root / "hardlink" / "hardlink.db").is_file() else "unavailable"
         tools = {name: bool(find_tool(name)) for name in
