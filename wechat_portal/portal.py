@@ -11,13 +11,14 @@ from . import VERSION, feishu, media
 from .backend import WxCli
 from .common import Failure, HINTS, date_bounds, find_tool, now, output_stem, run, text_safe
 from .documents import write_markdown
-from .messages import message_kind, message_links, message_text, merged_forward
+from .messages import announcement, message_kind, message_links, message_text, merged_forward
 
 MEDIA_KINDS = {"image": 3, "video": 43, "file": 49}
 # Portal --type → wx-cli --type, plus a post-filter on the normalized kind.
 TYPE_FILTERS = {"all": (None, None), "text": ("text", {"text"}), "image": ("image", {"image"}),
                 "video": ("video", {"video"}), "file": ("49", {"file"}), "link": ("49", {"link", "app"}),
-                "merged": ("49", {"merged"}), "quote": ("49", {"quote"})}
+                "merged": ("49", {"merged"}), "quote": ("49", {"quote"}),
+                "announcement": ("49", {"announcement"})}
 OFFICIAL = {"brandsessionholder", "brandservicesessionholder", "notification_messages", "foldedchats"}
 
 
@@ -87,6 +88,14 @@ class Portal:
                     card = (row.get("content") or {}).get("MergedMessages") or {}
                     record["title"] = text_safe(card.get("title"), 200)
                 result["forwarded"] = record
+        elif kind == "announcement":
+            notice = announcement(row)
+            if notice:
+                sender_id = text_safe(row.get("sender"), 200)
+                if notice["publisher_id"] == sender_id:
+                    notice["publisher"] = result["sender"]
+                notice["posted_at"] = result["time"]
+                result["announcement"] = notice
         links = message_links(row)
         if kind == "merged" and result.get("forwarded"):
             for item in result["forwarded"]["items"]:

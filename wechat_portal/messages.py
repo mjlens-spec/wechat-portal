@@ -24,9 +24,28 @@ MAX_RAW_XML = 2 * 1024 * 1024
 MAX_RECORD_ITEMS = 300
 
 
+# appmsg <type> values that wx-cli files under AppGeneric but that carry their own content.
+APP_SUBTYPES = {87: "announcement"}   # 87 = 群公告（group_notice_item）
+# WeChat writes this placeholder URL into cards the desktop client cannot render.
+PLACEHOLDER_URL_MARK = "common_page__upgrade"
+
+
+def _app_subtype(content):
+    data = content.get("AppGeneric") if isinstance(content, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return int(data.get("sub_type"))
+    except (TypeError, ValueError):
+        return None
+
+
 def message_kind(row):
     content = row.get("content") or {}
     if row.get("msg_type") == 49 and isinstance(content, dict):
+        sub = APP_SUBTYPES.get(_app_subtype(content))
+        if sub:
+            return sub
         for key in content:
             if key in APP_TYPES:
                 return APP_TYPES[key]
@@ -54,8 +73,15 @@ def human_size(value):
 def message_text(row):
     content = row.get("content") or {}
     if isinstance(content, dict):
+        if row.get("msg_type") == 49 and _app_subtype(content) == 87:
+            notice = announcement(row)
+            if notice and notice.get("text"):
+                return text_safe("[群公告] " + notice["text"])
+            return "[群公告]"
         for kind, data in content.items():
-            if kind in ("Text", "System", "Revoke") and isinstance(data, str):
+            if kind == "System" and isinstance(data, str):
+                return text_safe(system_text(data))
+            if kind in ("Text", "Revoke") and isinstance(data, str):
                 return text_safe(data)
             if kind == "Quote" and isinstance(data, dict):
                 return text_safe((data.get("reply_text") or "") + "\n引用 " + (data.get("refer_sender") or "")
@@ -125,12 +151,16 @@ def message_links(row):
     content = row.get("content") or {}
     texts = []
     if isinstance(content, dict):
-        for kind, data in content.items():
-            if isinstance(data, str) and kind in ("Text", "System"):
-                texts.append(data)
-            elif isinstance(data, dict):
-                texts += [data.get(k) for k in ("url", "des", "title", "reply_text", "refer_content") if data.get(k)]
-    return [classify_link(u) for u in extract_urls(*texts)]
+        if row.get("msg_type") == 49 and _app_subtype(content) == 87:
+            notice = announcement(row)
+            texts.append((notice or {}).get("text"))
+        else:
+            for kind, data in content.items():
+                if isinstance(data, str) and kind in ("Text", "System"):
+                    texts.append(system_text(data) if kind == "System" else data)
+                elif isinstance(data, dict):
+                    texts += [data.get(k) for k in ("url", "des", "title", "reply_text", "refer_content") if data.get(k)]
+    return [classify_link(u) for u in extract_urls(*texts) if PLACEHOLDER_URL_MARK not in u]
 
 
 # ---- merged forward ------------------------------------------------------
@@ -205,3 +235,88 @@ def merged_forward(row):
     if record is None or not (record.text or "").strip():
         return None
     return parse_record(record.text.strip())
+
+
+# ---- group announcements (群公告) and system notices -----------------------
+def _xml_root(text):
+    text = (text or "").strip()
+    if text.startswith("<?xml"):
+        text = text[text.find("?>") + 2:].strip() if "?>" in text else ""
+    return _parse_xml(text)
+
+
+def _iso(timestamp):
+    import datetime as dt
+    try:
+        return dt.datetime.fromtimestamp(int(timestamp)).astimezone().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def announcement(row):
+    """Parse an appmsg type 87 card: <textannouncement> plus the nested <group_notice_item>."""
+    data = _app(row, "AppGeneric")
+    root = _xml_root(data.get("raw_xml"))
+    if root is None:
+        return None
+    appmsg = root if root.tag == "appmsg" else root.find("appmsg")
+    if appmsg is None:
+        return None
+    text = _child_text(appmsg, "textannouncement")
+    notice = _xml_root(_child_text(appmsg, "announcement"))
+    publisher, edited, pieces, images, files = "", None, [], 0, 0
+    if notice is not None:
+        source = notice.find("source")
+        publisher = _child_text(source, "fromusr") if source is not None else ""
+        edited = _iso(_child_text(notice, "edittime"))
+        datalist = notice.find("datalist")
+        for item in (datalist.findall("dataitem") if datalist is not None else [])[:MAX_RECORD_ITEMS]:
+            kind = item.get("datatype", "")
+            if kind == "1":
+                desc = _child_text(item, "datadesc")
+                if desc:
+                    pieces.append(desc)
+            elif kind == "2":
+                images += 1
+            elif kind == "8" and item.get("htmlid") != "WeNoteHtmlFile":
+                files += 1
+    text = text or "\n".join(pieces)
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    result = {"title": text_safe(first[:40] + ("…" if len(first) > 40 else ""), 200), "text": text_safe(text),
+              "publisher_id": text_safe(publisher or row.get("sender"), 200), "edited_at": edited,
+              "announcement_id": text_safe(_child_text(appmsg, "announcement_id"), 200)}
+    if images:
+        result["images"] = images
+    if files:
+        result["files"] = files
+    return result
+
+
+def system_text(raw):
+    """Render <sysmsg> XML (invites, revokes, legacy announcements) as plain text."""
+    if not isinstance(raw, str) or not raw.lstrip().startswith("<"):
+        return raw
+    root = _xml_root(raw)
+    if root is None:
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw)).strip()
+    kind = root.get("type", "")
+    if kind == "sysmsgtemplate":
+        tmpl = root.find(".//content_template")
+        template = _child_text(tmpl, "template") if tmpl is not None else ""
+        for link in (tmpl.findall("./link_list/link") if tmpl is not None else []):
+            names = [(_child_text(m, "nickname") or _child_text(m, "username")) for m in link.findall("./memberlist/member")]
+            sep = _child_text(link, "separator") or "、"
+            value = sep.join(n for n in names if n) or _child_text(link, "title") or _child_text(link, "plain")
+            template = template.replace("$" + (link.get("name") or "") + "$", value)
+        if template:
+            return template
+    if "announce" in kind.lower():
+        body = root.find(".//content")
+        if body is not None and (body.text or "").strip():
+            return "[群公告] " + body.text.strip()
+    if kind == "revokemsg":
+        replace = root.find(".//replacemsg")
+        if replace is not None and replace.text:
+            return replace.text.strip()
+    plain = " ".join(t.strip() for t in root.itertext() if t.strip())
+    return ("[系统消息] " + plain) if plain else "[系统消息]"
