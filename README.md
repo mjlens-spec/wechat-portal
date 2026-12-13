@@ -14,10 +14,11 @@
 | 链接 | `history`、`links` | 抽取并分类消息里的网址，标出飞书文档类型 |
 | 图片 | `image` | 高清、普通、缩略图三档缓存依次尝试 |
 | 视频 | `video` | 元数据、均匀抽帧，可选复制原片；不转写语音 |
+| 语音消息 | `voice` | 经内置 wx-cli 从解密缓存取 SILK 转 MP3，再用本机 mlx-whisper 离线转文字，带分段时间；可用 `--hint` 提示人名和术语 |
 | 文件 | `file` | 定位本机文件并提取正文：PDF、docx、doc、pptx、ppt、xlsx、xls、csv、md、txt 等；zip 只列目录 |
 | PDF 页面 | `file --pages` | 扫描件、整页图片、幻灯片型 PDF 自动渲染前 3 页 |
 | 飞书文档 | `feishu` | 经用户本人的 lark-cli 登录只读获取；文档转 Markdown，表格按子表导出 CSV |
-| 多会话材料 | `prepare` / `cleanup` | 生成私有临时目录，按需附带图片、视频、文件和飞书文档 |
+| 多会话材料 | `prepare` / `cleanup` | 生成私有临时目录，按需附带图片、视频、语音转写、文件和飞书文档 |
 
 媒体和文件只能取到本机已下载的部分。未在微信里点开过的视频、文件，以及已被清理的缓存，返回 `MEDIA_NOT_CACHED`。
 
@@ -48,12 +49,13 @@ wechat-portal status
 wechat-portal sessions --limit 100
 wechat-portal history --chat '<chat_id>' --since 2026-09-24 --until 2026-09-26 --limit 200 [--type file]
 wechat-portal links   --chat '<chat_id>' --feishu-only
-wechat-portal media   --chat '<chat_id>' --kind image|video|file
+wechat-portal media   --chat '<chat_id>' --kind image|video|voice|file
 wechat-portal image   --ref '<media.ref>' --output /私有目录/img
 wechat-portal video   --ref '<media.ref>' --output /私有目录/vid [--frames 6] [--copy]
+wechat-portal voice   --ref '<media.ref>' --output /私有目录/voc [--hint 术语] [--language zh] [--no-transcribe]
 wechat-portal file    --ref '<media.ref>' --output /私有目录/doc [--pages N] [--copy] [--no-text]
 wechat-portal feishu  --url '<飞书链接>' --output /私有目录/fs
-wechat-portal prepare --chat A --chat B --images 4 --files 3 --videos 1 --feishu 2
+wechat-portal prepare --chat A --chat B --images 4 --files 3 --videos 1 --voices 6 --feishu 2
 wechat-portal cleanup --job '<job>'
 ```
 
@@ -93,9 +95,10 @@ install.py                安装与迁移
 
 | 工具 | 用途 | 缺失时 |
 |---|---|---|
-| wx-cli（内置） | 消息查询、图片解密、缓存刷新 | 无法使用 |
+| wx-cli（内置） | 消息查询、图片解密、语音 SILK 转 MP3、缓存刷新 | 无法使用 |
 | sips（系统自带） | 图片尺寸 | 图片不可用 |
-| ffprobe / ffmpeg | 视频元数据、抽帧 | 只返回源文件路径和封面 |
+| ffprobe / ffmpeg | 视频元数据、抽帧；语音转 MP3 | 视频只返回源文件路径和封面；语音不可用 |
+| mlx_whisper（`pipx install mlx-whisper`）+ 已缓存的 `mlx-community/whisper-large-v3-turbo` | 语音离线转写（Apple Silicon） | 语音只导出 MP3，不转写；模型须事先下载，运行时强制离线 |
 | pdftotext / pdfinfo / pdftoppm（poppler） | PDF 正文、页数、页面渲染 | 改用 markitdown，且不能渲染页面 |
 | markitdown | docx、pptx、xlsx、xls、csv 转 Markdown | docx 改用 textutil，其余用简易 XML 提取 |
 | textutil（系统自带） | doc、docx、rtf | 改用 LibreOffice |

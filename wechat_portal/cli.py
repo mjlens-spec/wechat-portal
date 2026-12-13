@@ -52,7 +52,7 @@ def build_parser():
 
     p = sub.add_parser("media", help="列出图片 / 视频 / 文件消息及其引用")
     window(p, 20)
-    p.add_argument("--kind", choices=("image", "video", "file"), required=True)
+    p.add_argument("--kind", choices=("image", "video", "file", "voice"), required=True)
     p = sub.add_parser("images", help="同 media --kind image（兼容旧用法）")
     window(p, 20)
 
@@ -77,6 +77,13 @@ def build_parser():
     p.add_argument("--copy", action="store_true", help="同时复制原文件到输出目录")
     p.add_argument("--pages", type=bounded(0, 30), help="PDF 渲染前 N 页为 PNG；缺省时仅对扫描件和幻灯片型 PDF 渲染 3 页")
 
+    p = sub.add_parser("voice", help="按引用读取语音：转成 MP3，并在本机离线转写为文字")
+    p.add_argument("--ref", required=True)
+    p.add_argument("--output", required=True)
+    p.add_argument("--no-transcribe", action="store_true", help="只导出音频，不转写")
+    p.add_argument("--language", help="指定语言代码（如 zh、en、yue）；缺省时自动识别")
+    p.add_argument("--hint", action="append", default=[], help="转写提示词：人名、品牌、行业术语，可重复")
+
     p = sub.add_parser("feishu", help="读取聊天中出现的飞书文档或表格（经 lark-cli 用户身份，只读）")
     p.add_argument("--url", required=True)
     p.add_argument("--output", required=True)
@@ -89,6 +96,7 @@ def build_parser():
     p.add_argument("--images", type=bounded(0, 8), default=0)
     p.add_argument("--videos", type=bounded(0, 4), default=0)
     p.add_argument("--files", type=bounded(0, 8), default=0)
+    p.add_argument("--voices", type=bounded(0, 20), default=0)
     p.add_argument("--feishu", type=bounded(0, 6), default=0)
 
     p = sub.add_parser("cleanup", help="只清理本工具生成的临时任务目录")
@@ -117,6 +125,8 @@ def dispatch(args):
         return portal.video(args.ref, args.output, args.frames, args.copy)
     if args.command == "file":
         return portal.file(args.ref, args.output, not args.no_text, args.copy, args.pages)
+    if args.command == "voice":
+        return portal.voice(args.ref, args.output, not args.no_transcribe, args.language, args.hint)
     if args.command == "feishu":
         return portal.feishu(args.url, args.output)
     if args.command == "prepare":
@@ -124,7 +134,7 @@ def dispatch(args):
         if len(chats) > 12:
             raise Failure("MAX_12_CHATS_PER_BATCH")
         return prepare(portal, chats, args.since, args.until, args.limit,
-                       args.images, args.videos, args.files, args.feishu)
+                       args.images, args.videos, args.files, args.feishu, args.voices)
     raise Failure("LOCAL_STATE_INVALID")
 
 

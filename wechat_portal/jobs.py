@@ -38,10 +38,11 @@ def _newest(conversations, predicate):
     return sorted(found, key=lambda m: m["timestamp"], reverse=True)
 
 
-def prepare(portal, chats, since, until, limit, images=0, videos=0, files=0, feishu_docs=0):
+def prepare(portal, chats, since, until, limit, images=0, videos=0, files=0, feishu_docs=0, voices=0):
     root = new_job()
     context = {"schema_version": 2, "prepared_at": now(), "analysis_complete": False, "source": "local_wechat",
-               "conversations": [], "errors": [], "images": [], "videos": [], "files": [], "feishu": []}
+               "conversations": [], "errors": [], "images": [], "videos": [], "files": [], "voices": [],
+               "feishu": []}
     try:
         for chat in chats:
             try:
@@ -59,6 +60,8 @@ def prepare(portal, chats, since, until, limit, images=0, videos=0, files=0, fei
              lambda m, i: portal.video(m["media"]["ref"], root / f"video-{i:02d}", frames=4)),
             ("files", files, lambda m: (m.get("media") or {}).get("kind") == "file",
              lambda m, i: portal.file(m["media"]["ref"], root / f"file-{i:02d}")),
+            ("voices", voices, lambda m: (m.get("media") or {}).get("kind") == "voice",
+             lambda m, i: portal.voice(m["media"]["ref"], root / f"voice-{i:02d}")),
         ]
         for key, wanted, predicate, action in plan:
             candidates = _newest(convs, predicate)
@@ -89,7 +92,7 @@ def prepare(portal, chats, since, until, limit, images=0, videos=0, files=0, fei
         ready = lambda key: sum(i.get("status") == "ready" for i in context[key])
         return {"job": str(root), "context_path": str(root / "context.json"), "conversations": len(convs),
                 "messages": sum(len(c["items"]) for c in convs), "failed_conversations": len(context["errors"]),
-                "images_ready": ready("images"), "videos_ready": ready("videos"), "files_ready": ready("files"),
+                "images_ready": ready("images"), "videos_ready": ready("videos"), "files_ready": ready("files"), "voices_ready": ready("voices"),
                 "feishu_ready": ready("feishu"), "analysis_complete": False}
     except BaseException:
         cleanup_job(root)

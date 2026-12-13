@@ -29,7 +29,7 @@ HINTS = {
     "ACCOUNT_MISMATCH": "引用与当前绑定的微信账号不一致，请重新列出消息。",
     "REFERENCE_INVALID": "引用格式无效，请从 history 或 media 的返回中复制完整引用。",
     "REFERENCE_NOT_FOUND": "未找到完全一致的消息，请刷新列表后重试。",
-    "REFERENCE_KIND_MISMATCH": "引用类型与命令不一致：图片用 image，视频用 video，文件用 file。",
+    "REFERENCE_KIND_MISMATCH": "引用类型与命令不一致：图片用 image，视频用 video，文件用 file，语音用 voice。",
     "OUTPUT_EXISTS": "目标文件已存在，请使用新的文件名。",
     "CHAT_INVALID": "会话参数无效。",
     "CHAT_AMBIGUOUS": "会话名称匹配多个结果，请从 sessions 中选择准确的 chat_id。",
@@ -60,6 +60,10 @@ HINTS = {
     "MAX_12_CHATS_PER_BATCH": "每批最多 12 个会话。",
     "ACCOUNT_PATH_INVALID": "账号目录无效，须直接包含 db_storage 且不是符号链接。",
     "LOCAL_STATE_INVALID": "本机配置或状态文件无效。",
+    "VOICE_NOT_CACHED": "本机解密缓存里没有这条语音；在微信里播放一次后重试，或运行 status 刷新缓存。",
+    "VOICE_DECODE_FAILED": "语音已定位，但 SILK 转 MP3 失败；确认 ffmpeg 可用后重试。",
+    "ASR_UNAVAILABLE": "本地转写不可用（缺少 mlx_whisper 或模型未缓存），已只返回音频；见 detail。",
+    "ASR_FAILED": "本地转写失败，已只返回音频。",
 }
 
 
@@ -208,11 +212,11 @@ def require_tool(name):
     return path
 
 
-def run(argv, timeout=60, text=True):
+def run(argv, timeout=60, text=True, env=None):
     """Run a local program; never forward its output to the caller unfiltered."""
     try:
         return subprocess.run(argv, capture_output=True, text=text, timeout=timeout,
-                              umask=0o077, env=tool_env(), stdin=subprocess.DEVNULL)
+                              umask=0o077, env={**tool_env(), **(env or {})}, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise Failure("BACKEND_TIMEOUT") from None
     except PermissionError:
