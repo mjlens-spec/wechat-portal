@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wechat_portal import backend, common, documents, feishu, jobs, media, messages  # noqa: E402
+from wechat_portal import backend, common, documents, feishu, jobs, media, messages, voice  # noqa: E402
 from wechat_portal.common import Failure  # noqa: E402
 from wechat_portal.portal import Portal  # noqa: E402
 
@@ -310,6 +310,104 @@ class AnnouncementTests(Base):
         legacy = '<sysmsg type="mmchatroombarannouncememt"><mmchatroombarannouncememt><content><![CDATA[旧公告]]></content></mmchatroombarannouncememt></sysmsg>'
         self.assertEqual(messages.system_text(legacy), "[群公告] 旧公告")
         self.assertEqual(messages.system_text("你修改群名为“A”"), "你修改群名为“A”")
+
+
+def voice_row(**updates):
+    return row(msg_type=34, content="Voice", **updates)
+
+
+class VoiceTests(Base):
+    def voice_db(self, rows, name="media_0.db"):
+        connection = sqlite3.connect(self.cache / "message" / name)
+        connection.execute("create table VoiceInfo(chat_name_id integer, create_time integer, local_id integer, "
+                           "svr_id integer, voice_data blob, data_index text default '0')")
+        connection.executemany("insert into VoiceInfo values (?,?,?,?,?,'0')", rows)
+        connection.commit()
+        connection.close()
+
+    def fake_run(self, produce=True, asr_text=None):
+        def runner(argv, timeout=60, text=True, env=None):
+            if argv[1:3] == ["media", "extract-voice"] and produce:
+                Path(argv[argv.index("-o") + 1]).write_bytes(b"ID3fake-mp3")
+            if argv[0].endswith("mlx_whisper") and asr_text is not None:
+                self.assertEqual(env.get("HF_HUB_OFFLINE"), "1")
+                folder = Path(argv[argv.index("--output-dir") + 1])
+                segments = [{"start": 0, "end": 1, "text": t} for t in asr_text]
+                (folder / (Path(argv[1]).stem + ".json")).write_text(
+                    json.dumps({"text": "".join(asr_text), "language": "zh", "segments": segments}), encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return runner
+
+    def tools(self, asr=True):
+        return lambda name: None if (name == "mlx_whisper" and not asr) or name == "ffprobe" else f"/usr/bin/{name}"
+
+    def test_voice_message_gets_reference(self):
+        message = self.portal.normalize(voice_row())
+        self.assertEqual((message["type"], message["text"], message["media"]["kind"]), ("voice", "[语音]", "voice"))
+        self.assertEqual(self.portal.unpack(message["media"]["ref"], "voice")["chat"], CHAT)
+
+    def test_voice_type_filter_uses_native_voice(self):
+        with patch.object(self.portal.wx, "query", return_value={"items": [voice_row(), file_row()]}) as query:
+            result = self.portal.history(CHAT, type_filter="voice")
+        self.assertIn("voice", query.call_args[0][0])
+        self.assertEqual([m["type"] for m in result["items"]], ["voice"])
+
+    def test_voice_not_in_cache(self):
+        self.voice_db([(1, 1790200000, 1, 42, b"\x02silk")])
+        with self.assertRaisesRegex(Failure, "VOICE_NOT_CACHED"):
+            voice.extract_voice(self.portal.wx, voice_row(), self.out / "v")
+
+    def test_voice_requires_exact_time_and_rejects_duplicates(self):
+        sid = 9223372036854775000
+        self.voice_db([(1, 1790200001, 1, sid, b"\x02silk")])
+        self.assertEqual(voice.voice_rows(self.portal.wx, sid, 1790200000), 0)
+        self.voice_db([(1, 1790200000, 1, sid, b"\x02a")], "media_1.db")
+        self.voice_db([(2, 1790200000, 2, sid, b"\x02b")], "media_2.db")
+        with self.assertRaisesRegex(Failure, "MEDIA_SOURCE_AMBIGUOUS"):
+            voice.extract_voice(self.portal.wx, voice_row(), self.out / "v")
+
+    def test_voice_extract_and_transcribe(self):
+        self.voice_db([(1, 1790200000, 1, 9223372036854775000, b"\x02silk")])
+        with patch.object(voice, "find_tool", side_effect=self.tools()), \
+             patch.object(voice, "model_cached", return_value=True), \
+             patch.object(voice, "run", side_effect=self.fake_run(asr_text=["好的,明天见", "好的,明天见", "再说"])):
+            result = voice.extract_voice(self.portal.wx, voice_row(), self.out / "v", hints=["灵犀"])
+        self.assertTrue(result["audio_transcribed"])
+        self.assertEqual(result["transcript"], "好的，明天见再说")
+        self.assertEqual(result["repeated_segments_removed"], 1)
+        self.assertEqual(Path(result["transcript_path"]).read_text(encoding="utf-8").strip(), "好的，明天见再说")
+        self.assertEqual(oct(Path(result["audio_path"]).stat().st_mode & 0o777), "0o600")
+
+    def test_transcription_failure_still_returns_audio(self):
+        self.voice_db([(1, 1790200000, 1, 9223372036854775000, b"\x02silk")])
+        with patch.object(voice, "find_tool", side_effect=self.tools(asr=False)), \
+             patch.object(voice, "run", side_effect=self.fake_run()):
+            result = voice.extract_voice(self.portal.wx, voice_row(), self.out / "v")
+        self.assertEqual(result["status"], "ready")
+        self.assertFalse(result["audio_transcribed"])
+        self.assertEqual(result["transcribe_error"]["code"], "ASR_UNAVAILABLE")
+
+    def test_decode_failure_is_reported(self):
+        self.voice_db([(1, 1790200000, 1, 9223372036854775000, b"\x02silk")])
+        with patch.object(voice, "find_tool", side_effect=self.tools()), \
+             patch.object(voice, "run", side_effect=self.fake_run(produce=False)):
+            with self.assertRaisesRegex(Failure, "VOICE_DECODE_FAILED"):
+                voice.extract_voice(self.portal.wx, voice_row(), self.out / "v")
+
+    def test_chinese_punctuation_and_prompt(self):
+        self.assertEqual(voice.tidy_chinese("好的, 明天见?OK, then"), "好的，明天见？OK, then")
+        prompt = voice.build_prompt(["灵犀\n云图"] + ["词"] * 40)
+        self.assertIn("灵犀 云图", prompt)
+        self.assertEqual(prompt.count("词"), voice.MAX_HINTS - 1 + 1)
+
+    def test_model_cache_detection(self):
+        hub = self.root / "hub"
+        snap = hub / "models--org--m" / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}):
+            self.assertFalse(voice.model_cached("org/m"))
+            (snap / "weights.safetensors").write_bytes(b"x")
+            self.assertTrue(voice.model_cached("org/m"))
 
 
 class LinkTests(unittest.TestCase):

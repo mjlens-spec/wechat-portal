@@ -7,16 +7,16 @@ import hashlib
 import json
 import re
 
-from . import VERSION, feishu, media
+from . import VERSION, feishu, media, voice
 from .backend import WxCli
 from .common import Failure, HINTS, date_bounds, find_tool, now, output_stem, run, text_safe
 from .documents import write_markdown
 from .messages import announcement, message_kind, message_links, message_text, merged_forward
 
-MEDIA_KINDS = {"image": 3, "video": 43, "file": 49}
+MEDIA_KINDS = {"image": 3, "video": 43, "file": 49, "voice": 34}
 # Portal --type → wx-cli --type, plus a post-filter on the normalized kind.
 TYPE_FILTERS = {"all": (None, None), "text": ("text", {"text"}), "image": ("image", {"image"}),
-                "video": ("video", {"video"}), "file": ("49", {"file"}), "link": ("49", {"link", "app"}),
+                "video": ("video", {"video"}), "voice": ("voice", {"voice"}), "file": ("49", {"file"}), "link": ("49", {"link", "app"}),
                 "merged": ("49", {"merged"}), "quote": ("49", {"quote"}),
                 "announcement": ("49", {"announcement"})}
 OFFICIAL = {"brandsessionholder", "brandservicesessionholder", "notification_messages", "foldedchats"}
@@ -25,6 +25,7 @@ OFFICIAL = {"brandsessionholder", "brandservicesessionholder", "notification_mes
 class Portal:
     def __init__(self, config):
         self.wx = WxCli(config.get("binary"), config["account_dir"], config.get("cache_dir"))
+        self.asr_model = config.get("asr_model") or voice.DEFAULT_MODEL
         self.account = self.wx.account
         self.account_tag = self.wx.account_tag
 
@@ -74,8 +75,10 @@ class Portal:
                   "timestamp": timestamp, "time": dt.datetime.fromtimestamp(timestamp).astimezone().isoformat(),
                   "sender": text_safe(row.get("sender_display_name") or row.get("sender"), 300),
                   "direction": row.get("direction"), "type": kind, "text": message_text(row)}
-        if kind in ("image", "video"):
+        if kind in ("image", "video", "voice"):
             result["media"] = {"kind": kind, "ref": self.reference(row, kind)}
+            if kind == "voice":
+                result["text"] = "[语音]"
         elif kind == "file":
             meta = (row.get("content") or {}).get("File") or {}
             result["media"] = {"kind": "file", "ref": self.reference(row, "file"),
@@ -219,6 +222,11 @@ class Portal:
         stem = output_stem(output)
         return self._wrap(row, media.extract_file(self.wx, row, meta, stem, text, copy, pages))
 
+    def voice(self, token, output, transcribe=True, language=None, hints=None):
+        row = self.resolve(token, "voice")
+        stem = output_stem(output)
+        return self._wrap(row, voice.extract_voice(self.wx, row, stem, transcribe, self.asr_model, language, hints))
+
     def feishu(self, url, output):
         stem = output_stem(output)
         title, body, details = feishu.fetch(url)
@@ -240,14 +248,15 @@ class Portal:
         self.wx.refresh_cache()
         result["media_index"] = "ready" if (self.wx.cache_root / "hardlink" / "hardlink.db").is_file() else "unavailable"
         tools = {name: bool(find_tool(name)) for name in
-                 ("sips", "ffprobe", "ffmpeg", "pdftotext", "pdfinfo", "pdftoppm", "markitdown", "textutil", "lark-cli")}
+                 ("sips", "ffprobe", "ffmpeg", "pdftotext", "pdfinfo", "pdftoppm", "markitdown", "textutil", "lark-cli",
+                  "mlx_whisper")}
         result["capabilities"] = {
             "images": "ready" if tools["sips"] else "missing sips",
             "videos": "frames+metadata" if tools["ffmpeg"] and tools["ffprobe"] else "source path only (install ffmpeg)",
             "pdf": "ready" if tools["pdftotext"] else "limited (install poppler)",
             "office": "ready" if tools["markitdown"] else ("docx/doc via textutil" if tools["textutil"] else "limited"),
             "feishu": self._feishu_status() if tools["lark-cli"] else "lark-cli missing",
-            "voice": "not supported",
+            "voice": voice.capability(),
         }
         result["tools"] = tools
         return result

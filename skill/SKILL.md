@@ -1,6 +1,6 @@
 ---
 name: wechat-portal
-description: 读取本机微信的群聊与私聊消息，以及聊天里的图片、视频、文件（PDF、Word、Excel、PPT 等）、合并转发记录和飞书文档链接，提炼与用户工作有关的待办、风险、客户需求或回复草稿。只读，不依赖 Dashboard；打开或维护 Dashboard 时使用其专用入口。
+description: 读取本机微信的群聊与私聊消息，以及聊天里的图片、视频、语音（本机离线转文字）、文件（PDF、Word、Excel、PPT 等）、群公告、合并转发记录和飞书文档链接，提炼与用户工作有关的待办、风险、客户需求或回复草稿。只读，不依赖 Dashboard；打开或维护 Dashboard 时使用其专用入口。
 ---
 
 # WeChat Portal
@@ -26,26 +26,28 @@ wechat-portal links --chat 'chat_id' --feishu-only
 - `system` 消息里的 sysmsg XML（如邀请入群、撤回、旧版群公告）已解析成可读文本
 - 消息里出现的网址统一放在 `links`，飞书链接标出 `feishu_type`（`wiki`、`docx`、`sheets`、`base`、`meeting` 等）和 `readable`。
 
-## 读取图片、视频、文件
+## 读取图片、视频、语音、文件
 
 `history` 或 `media` 返回的 `media.ref` 是定位信息，不是密钥。只用它提取精确对应的那条消息，不要按时间或文件名猜测关联。输出前缀所在目录必须是本人私有目录（0700）。
 
 ```sh
 umask 077; mkdir -p /tmp/wechat-portal-out; chmod 700 /tmp/wechat-portal-out
-wechat-portal media --chat 'chat_id' --kind image|video|file --limit 20
+wechat-portal media --chat 'chat_id' --kind image|video|voice|file --limit 20
 wechat-portal image --ref '<media.ref>' --output /tmp/wechat-portal-out/img
 wechat-portal video --ref '<media.ref>' --output /tmp/wechat-portal-out/vid --frames 6
+wechat-portal voice --ref '<media.ref>' --output /tmp/wechat-portal-out/voc [--hint 人名或术语] [--language zh] [--no-transcribe]
 wechat-portal file  --ref '<media.ref>' --output /tmp/wechat-portal-out/doc
 ```
 
 - 图片：`quality` 为 `cached_hd`、`cached_regular` 或 `thumbnail`，结合宽高判断文字是否可辨。
 - 视频：返回时长、分辨率、编码、是否有音轨，并按时间均匀抽帧（默认 6 张，最多 12 张）。**不转写语音**，`audio_transcribed` 恒为 false；只能根据画面和上下文理解，不推断对话内容。需要原片时加 `--copy`；`raw_original_path` 是未压缩的原片（如有）。
+- 语音：从 wx-cli 解密缓存的 `media_*.db`（`VoiceInfo` 表）按服务器消息 ID 和时间精确取出 SILK，经内置 wx-cli 转成 MP3（`audio_path`），再用本机 mlx-whisper（默认 `whisper-large-v3-turbo`）离线转写。返回 `transcript`、`transcript_path`、`segments`（分段起止秒数）、`duration_seconds`、`language`；音频不出本机，不调用任何在线 API。转写不可用或失败时仍返回音频，原因写在 `transcribe_error`。人名、品牌、行业术语容易听错，已知相关词时用 `--hint` 传入（可重复，最多 30 个），能明显提高准确率。转写是机器识别结果，同音字和专有名词可能有误：引用语音内容时注明「据语音转写」，关键数字、金额、日期结合上下文核对，拿不准的标「待确认」
 - 文件：定位本机文件后提取正文到 `text_path`（Markdown）。PDF 用 pdftotext；docx、pptx、xlsx、xls、csv 用 markitdown；doc 依次试 textutil、LibreOffice，最后才用近似扫描（`approximate: true` 时正文可能缺格式、混入少量噪声）；zip 只列目录不解压。
 - PDF 的 `visual_recommended` 为真（扫描件、整页图片导出、幻灯片型 PDF）时会自动渲染前 3 页为 PNG，放在 `page_images`；需要更多页用 `--pages N`。**这类 PDF 必须实际查看页面图片再下结论**，只看正文会漏掉大部分内容。
 - `identical_local_copies` 大于 1 表示本机有同内容副本（如 `x.pdf`、`x(1).pdf`），不影响结果。
 - `source_path` 是微信目录里的原文件，只读，可以直接用宿主工具打开。
 
-`MEDIA_NOT_CACHED` 表示本机没有这份图片、视频或文件——通常是从未在微信里点开下载，或已被清理。视频尤其常见（未点开的视频不会自动下载）。可以请用户在微信里点开后重试；不要把它误报为密钥失效。
+`VOICE_NOT_CACHED` 表示解密缓存里没有这条语音，可先运行 `status` 刷新缓存，仍没有就请用户在微信里播放一次。`MEDIA_NOT_CACHED` 表示本机没有这份图片、视频或文件——通常是从未在微信里点开下载，或已被清理。视频尤其常见（未点开的视频不会自动下载）。可以请用户在微信里点开后重试；不要把它误报为密钥失效。
 
 ## 读取飞书文档
 
@@ -62,10 +64,10 @@ wechat-portal feishu --url '<links 里的飞书链接>' --output /tmp/wechat-por
 
 ```sh
 wechat-portal prepare --chat '<chat_id>' --chat '<chat_id>' --since 2026-09-24 --until 2026-09-26 \
-  --limit 200 --images 4 --files 3 --videos 1 --feishu 2
+  --limit 200 --images 4 --files 3 --videos 1 --voices 6 --feishu 2
 ```
 
-每批最多 12 个会话、每个会话最多 200 条；图片最多 8、文件最多 8、视频最多 4、飞书文档最多 6，均取最新的若干条，默认都是 0。返回私有临时目录和 `context_path`，不生成分析结论。读 `context.json` 后，用宿主工具实际打开相关图片、抽帧、页面图和正文文件再理解。未读取的媒体只记录其存在，不推断内容。用完后清理：
+每批最多 12 个会话、每个会话最多 200 条；图片最多 8、文件最多 8、视频最多 4、语音最多 20（每条约 3–8 秒转写）、飞书文档最多 6，均取最新的若干条，默认都是 0。返回私有临时目录和 `context_path`，不生成分析结论。读 `context.json` 后，用宿主工具实际打开相关图片、抽帧、页面图和正文文件再理解；语音转写已在 `voices[].transcript` 里。未读取的媒体只记录其存在，不推断内容。用完后清理：
 
 ```sh
 wechat-portal cleanup --job '<prepare 返回的 job>'
